@@ -5,7 +5,13 @@ on:
     # 11:45 UTC = 07:45 ET (summer) / 06:45 ET (winter). The bot sleeps until START_ET.
     # GitHub may start scheduled jobs 5-20 min late, hence the early start.
     - cron: "45 11 * * 1-5"
-  workflow_dispatch: {}   # "Run workflow" button for manual starts
+  workflow_dispatch:      # "Run workflow" button for manual starts
+    inputs:
+      mode:
+        description: "test = quick check now; session = run today's alert window"
+        type: choice
+        options: [test, session]
+        default: test
 
 concurrency:
   group: alerts
@@ -22,7 +28,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python bot.py
+      - run: python bot.py ${{ inputs.mode == 'test' && '--test' || '' }}
         env:
           FINVIZ_TOKEN: ${{ secrets.FINVIZ_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
