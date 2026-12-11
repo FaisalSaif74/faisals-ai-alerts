@@ -32,6 +32,11 @@ class Rules:
     tp2_r: float = 3.0
     orb_minutes: int = 5           # opening-range length
     reclaim_lookback: int = 10     # bars to look back for a dip under VWAP
+    # Pre-market entries (04:00-09:29 ET): thinner book, so extra liquidity gates
+    enable_premarket: bool = True
+    pm_min_bars: int = 15          # pre-market candles needed before a "high" means anything
+    pm_min_bar_volume: int = 10_000    # shares on the signal candle
+    pm_min_volume: int = 100_000       # total pre-market shares so far
 
 
 @dataclass
@@ -45,6 +50,7 @@ class Signal:
     tp2: float
     why: list[str] = field(default_factory=list)
     score: int = 0
+    premarket: bool = False
 
 
 def vwap(bars: pd.DataFrame) -> pd.Series:
@@ -91,7 +97,10 @@ def evaluate(ticker: str, bars: pd.DataFrame, prev_close: float, rules: Rules = 
     gap = (last["Close"] / prev_close - 1) * 100
     if gap < rules.min_gap_pct:
         return []
-    if rel_volume is not None and rel_volume < rules.min_rel_volume:
+    is_pm = now < time(9, 30)
+    # Day relative volume is meaningless before the open (partial volume); pre-market uses
+    # absolute pre-market volume gates instead.
+    if not is_pm and rel_volume is not None and rel_volume < rules.min_rel_volume:
         return []
     rng = last["High"] - last["Low"]
     close_pos = (last["Close"] - last["Low"]) / rng if rng > 0 else 1.0
@@ -113,6 +122,21 @@ def evaluate(ticker: str, bars: pd.DataFrame, prev_close: float, rules: Rules = 
     pre = bars.between_time("04:00", "09:29")
     rth = bars.between_time("09:30", "15:59")
     out: list[Signal | None] = []
+
+    # 0) PRE-MARKET entry: close breaks to a new pre-market high (04:00-09:29 ET)
+    if is_pm and rules.enable_premarket and vol_x >= rules.vol_mult:
+        earlier = pre.iloc[:-1]
+        pm_vol = pre["Volume"].sum()
+        if (len(earlier) >= rules.pm_min_bars and last["Volume"] >= rules.pm_min_bar_volume
+                and pm_vol >= rules.pm_min_volume):
+            hod = earlier["High"].max()
+            if prev["Close"] <= hod < last["Close"]:
+                s = _plan(ticker, "BREAKOUT TO NEW PRE-MARKET HIGH", last["Close"], last["Low"] - 0.01, rules,
+                          [f"New pre-market high above {hod:.2f}", f"Pre-market volume {pm_vol / 1000:,.0f}K",
+                           *[c for c in common if not c.startswith("RelVol")]], score)
+                if s:
+                    s.premarket = True
+                out.append(s)
 
     # 1) Pre-market high breakout (regular session only)
     if now >= time(9, 30) and len(pre) and vol_x >= rules.vol_mult:

@@ -1,6 +1,6 @@
 # Faisal's AI – entry-signal alerts
 
-Rule-based bot. Every 60 s from 08:00 to 11:00 New York time it:
+Rule-based bot. Every 60 s from 04:00 to 11:00 New York time (11:00 AM–6:00 PM Riyadh in winter) it:
 
 1. Runs your **"Faisal's AI"** Finviz Elite screen (plus any `WATCHLIST` tickers).
 2. Pulls 1-minute bars including pre-market (Yahoo Finance, one batched request).
@@ -21,7 +21,9 @@ No AI and no paid APIs: it costs $0 to run.
 | Risk | Stop ≤ 8% away | `MAX_RISK_PCT` |
 | Dilution | No offering/warrant/ATM/S-1/S-3/424B/reverse-split headline | `ALLOW_DILUTION` |
 
-Setups: 🚀 **pre-market high breakout** (from 09:30) and 🚀 **5-min opening range breakout** (from 09:35).
+Setups:
+- 🌙 **PRE-MARKET entry** (04:00–09:29 ET): close breaks to a new pre-market high. Extra liquidity gates: ≥15 pre-market candles, signal candle ≥10K shares, ≥100K pre-market shares. The message starts with **PRE-MARKET** in bold and a limit-order warning.
+- 🚀 **Pre-market high breakout** (from 09:30) and 🚀 **5-min opening range breakout** (from 09:35).
 Off by default: VWAP-reclaim pullbacks (`VWAP_RECLAIM=1`) and pre-market 👀 watch alerts (`WATCH_ALERTS=1`).
 Each alert shows a **Momentum score 0–100** (gap, volume, relative volume, candle strength); `MIN_SCORE` filters further.
 Max one alert per setup per stock per day, and per stock every 10 min.

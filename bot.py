@@ -15,7 +15,7 @@ import logging
 import os
 import sys
 import time as clock
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
@@ -74,8 +74,11 @@ def stats_line(row: dict | None) -> str:
 
 
 def format_signal(s: sig.Signal, row: dict | None, news, risky) -> str:
+    head = (f"🌙 <b>PRE-MARKET</b> entry · <b>{s.ticker}</b> — {html.escape(s.kind)} · Momentum {s.score}/100"
+            if s.premarket else f"🚀 <b>{s.ticker}</b> — {html.escape(s.kind)} · Momentum {s.score}/100")
     return "\n".join(filter(None, [
-        f"🚀 <b>{s.ticker}</b> — {html.escape(s.kind)} · Momentum {s.score}/100",
+        head,
+        "⚠️ <b>Pre-market</b>: thinner liquidity, wider spreads. Limit orders only, smaller size." if s.premarket else "",
         f"Price <b>{s.price}</b> | Entry {s.entry[0]}–{s.entry[1]}",
         f"Stop <b>{s.stop}</b> | TP1 {s.tp1} | TP2 {s.tp2}",
         "Why: " + " · ".join(html.escape(w) for w in s.why),
@@ -155,6 +158,16 @@ def scan(now: datetime, state: dict, dry: bool) -> None:
             state["last"][t] = now.timestamp()
 
 
+def session_window(now: datetime, phase: str):
+    """pre = 04:00-09:30 ET, rth = 09:30-END_ET. 'auto' picks by the current time.
+    Two phases because one GitHub job may run at most 6 hours."""
+    if phase not in ("pre", "rth"):
+        phase = "pre" if now < at(now, "09:30") else "rth"
+    if phase == "pre":
+        return phase, at(now, env("PRE_START_ET", "04:00")), at(now, "09:30")
+    return phase, at(now, "09:30"), at(now, env("END_ET", "11:00"))
+
+
 def self_test(now: datetime, dry: bool) -> int:
     """One-shot connectivity check. Error texts never include URLs, so tokens can't leak."""
     rows: dict = {}
@@ -201,11 +214,20 @@ def main() -> int:
         scan(now, state, dry)
         return 0
 
-    start, end = at(now, env("START_ET", "08:00")), at(now, env("END_ET", "11:00"))
+    phase, start, end = session_window(now, env("PHASE", "auto"))
+    # GitHub cron is UTC, so each phase has a summer and a winter schedule; the one that
+    # doesn't match today's New York clock exits here in seconds.
+    if env("TRIGGER") == "schedule" and not (start - timedelta(minutes=65) <= now <= start + timedelta(minutes=40)):
+        log.info("scheduled %s run not for this season (now %s ET) - exiting", phase, now.strftime("%H:%M"))
+        return 0
+    if now >= end:
+        log.info("%s window already over", phase)
+        return 0
     if now < start:
         log.info("waiting until %s ET", start.strftime("%H:%M"))
         clock.sleep((start - now).total_seconds())
-    send(f"✅ Faisal's AI alerts running until {end.strftime('%H:%M')} ET", dry)
+    label = "pre-market" if phase == "pre" else "regular session"
+    send(f"✅ Faisal's AI alerts running ({label}) until {end.strftime('%H:%M')} ET", dry)
     while (now := datetime.now(NY)) < end:
         try:
             scan(now, state, dry)
