@@ -1,0 +1,33 @@
+name: Faisal's AI alerts
+
+on:
+  schedule:
+    # 11:45 UTC = 07:45 ET (summer) / 06:45 ET (winter). The bot sleeps until START_ET.
+    # GitHub may start scheduled jobs 5-20 min late, hence the early start.
+    - cron: "45 11 * * 1-5"
+  workflow_dispatch: {}   # "Run workflow" button for manual starts
+
+concurrency:
+  group: alerts
+  cancel-in-progress: true
+
+jobs:
+  alerts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python bot.py
+        env:
+          FINVIZ_TOKEN: ${{ secrets.FINVIZ_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WATCHLIST: ${{ vars.WATCHLIST }}
+          START_ET: "08:00"
+          END_ET: "11:00"
+          POLL_SEC: "60"
