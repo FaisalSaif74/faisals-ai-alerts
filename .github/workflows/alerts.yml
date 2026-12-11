@@ -2,25 +2,29 @@ name: Faisal's AI alerts
 
 on:
   schedule:
-    # 11:45 UTC = 07:45 ET (summer) / 06:45 ET (winter). The bot sleeps until START_ET.
-    # GitHub may start scheduled jobs 5-20 min late, hence the early start.
-    - cron: "45 11 * * 1-5"
-  workflow_dispatch:      # "Run workflow" button for manual starts
+    # Cron is UTC. Each phase has a summer (EDT) and winter (EST) slot; the bot runs the
+    # one matching today's New York clock and the other exits in seconds.
+    - cron: "50 7 * * 1-5"    # pre-market phase 04:00-09:30 ET (summer)
+    - cron: "50 8 * * 1-5"    # pre-market phase 04:00-09:30 ET (winter)
+    - cron: "20 13 * * 1-5"   # regular-session phase 09:30-11:00 ET (summer)
+    - cron: "20 14 * * 1-5"   # regular-session phase 09:30-11:00 ET (winter)
+  workflow_dispatch:
     inputs:
       mode:
-        description: "test = quick check now; session = run today's alert window"
+        description: "test = quick check now; session = run the current phase (pre-market or regular)"
         type: choice
         options: [test, session]
         default: test
 
-concurrency:
-  group: alerts
-  cancel-in-progress: true
-
 jobs:
   alerts:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 355
+    env:
+      PHASE: ${{ (github.event.schedule == '50 7 * * 1-5' || github.event.schedule == '50 8 * * 1-5') && 'pre' || (github.event.schedule && 'rth' || 'auto') }}
+    concurrency:
+      group: alerts-${{ (github.event.schedule == '50 7 * * 1-5' || github.event.schedule == '50 8 * * 1-5') && 'pre' || (github.event.schedule && 'rth' || 'manual') }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,10 +34,11 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python bot.py ${{ inputs.mode == 'test' && '--test' || '' }}
         env:
+          TRIGGER: ${{ github.event_name }}
           FINVIZ_TOKEN: ${{ secrets.FINVIZ_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WATCHLIST: ${{ vars.WATCHLIST }}
-          START_ET: "08:00"
+          PRE_START_ET: "04:00"
           END_ET: "11:00"
           POLL_SEC: "60"
