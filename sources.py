@@ -28,7 +28,10 @@ def _num(v: str | None) -> float | None:
 def finviz_screener(token: str, screen: str) -> dict[str, dict]:
     """Run the saved screen (URL params) through Finviz Elite CSV export. Returns {ticker: row}."""
     r = requests.get(f"{FINVIZ}/export.ashx?{screen}&auth={token}", headers=HEADERS, timeout=20)
-    r.raise_for_status()
+    if not r.ok:  # never raise requests' own error: its message contains the URL with the token
+        raise RuntimeError(f"Finviz export HTTP {r.status_code}")
+    if not r.text.lstrip().startswith(("No.", '"No.', "Ticker", '"Ticker')):
+        raise RuntimeError("Finviz export returned a non-CSV page (token wrong or expired?)")
     rows = {}
     for row in csv.DictReader(io.StringIO(r.text)):
         t = row.get("Ticker")
@@ -52,7 +55,8 @@ def headlines(ticker: str, token: str | None, limit: int = 3) -> list[tuple[str,
     if token:
         try:
             r = requests.get(f"{FINVIZ}/news_export.ashx?v=3&t={ticker}&auth={token}", headers=HEADERS, timeout=15)
-            r.raise_for_status()
+            if not r.ok:
+                raise RuntimeError(f"HTTP {r.status_code}")
             items = [(row.get("Title", ""), row.get("Url", "")) for row in csv.DictReader(io.StringIO(r.text))]
             items = [i for i in items if i[0]]
             if items:

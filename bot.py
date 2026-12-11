@@ -145,10 +145,34 @@ def scan(now: datetime, state: dict, dry: bool) -> None:
             state["last"][t] = now.timestamp()
 
 
+def self_test(now: datetime, dry: bool) -> int:
+    """One-shot connectivity check. Error texts never include URLs, so tokens can't leak."""
+    rows: dict = {}
+    if not env("FINVIZ_TOKEN"):
+        fz = "❌ Finviz: FINVIZ_TOKEN secret is empty"
+    else:
+        try:
+            rows = sources.finviz_screener(env("FINVIZ_TOKEN"), env("SCREEN", DEFAULT_SCREEN))
+            fz = f"✅ Finviz: screen works ({len(rows)} stocks match right now)"
+        except Exception as e:  # noqa: BLE001
+            fz = f"❌ Finviz: {e}"
+    watch = [t.strip().upper() for t in env("WATCHLIST").split(",") if t.strip()]
+    tickers = (sorted(set(rows) | set(watch)) or ["SPY"])[:10]
+    try:
+        got = sources.minute_bars(tickers, now)
+        yb = f"✅ Yahoo: 1-min bars for {len(got)}/{len(tickers)} tickers ({', '.join(got) or 'none'})"
+    except Exception as e:  # noqa: BLE001
+        yb = f"❌ Yahoo: {type(e).__name__}"
+    send("\n".join(["🧪 <b>Faisal's AI – setup test</b>", fz, yb, "✅ Telegram: you're reading this"]), dry)
+    log.info("%s | %s", fz, yb)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--test", action="store_true", help="check Finviz, Yahoo and Telegram, then exit")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -156,6 +180,9 @@ def main() -> int:
     state = {"sent": set(), "watched": set(), "news": {}, "prev": {}, "last": {}}
     poll = int(env("POLL_SEC", "60"))
     now = datetime.now(NY)
+
+    if a.test:
+        return self_test(now, dry)
     if now.weekday() >= 5:
         log.info("weekend - nothing to do")
         return 0
