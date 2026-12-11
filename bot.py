@@ -75,7 +75,7 @@ def stats_line(row: dict | None) -> str:
 
 def format_signal(s: sig.Signal, row: dict | None, news, risky) -> str:
     return "\n".join(filter(None, [
-        f"🚀 <b>{s.ticker}</b> — {html.escape(s.kind)}",
+        f"🚀 <b>{s.ticker}</b> — {html.escape(s.kind)} · Momentum {s.score}/100",
         f"Price <b>{s.price}</b> | Entry {s.entry[0]}–{s.entry[1]}",
         f"Stop <b>{s.stop}</b> | TP1 {s.tp1} | TP2 {s.tp2}",
         "Why: " + " · ".join(html.escape(w) for w in s.why),
@@ -96,7 +96,14 @@ def format_watch(t: str, row: dict, news, risky) -> str:
 
 def scan(now: datetime, state: dict, dry: bool) -> None:
     token = env("FINVIZ_TOKEN")
-    rules = sig.Rules(min_gap_pct=float(env("MIN_GAP_PCT", "3")), max_risk_pct=float(env("MAX_RISK_PCT", "8")))
+    rules = sig.Rules(
+        min_gap_pct=float(env("MIN_GAP_PCT", "10")),
+        vol_mult=float(env("VOL_MULT", "3")),
+        min_rel_volume=float(env("MIN_REL_VOLUME", "2")),
+        max_risk_pct=float(env("MAX_RISK_PCT", "8")),
+        enable_vwap_reclaim=env("VWAP_RECLAIM", "0") == "1",
+    )
+    min_score = int(env("MIN_SCORE", "0"))
     allow_dilution = env("ALLOW_DILUTION", "0") == "1"
 
     rows: dict[str, dict] = {}
@@ -117,8 +124,8 @@ def scan(now: datetime, state: dict, dry: bool) -> None:
             state["news"][t] = (n, sig.dilution_flags([x[0] for x in n]))
         return state["news"][t]
 
-    # Pre-market heads-up: once per ticker per day
-    if now < at(now, "09:30"):
+    # Optional pre-market heads-up (off by default: entry signals only)
+    if env("WATCH_ALERTS", "0") == "1" and now < at(now, "09:30"):
         for t, row in rows.items():
             if t not in state["watched"] and row.get("change") is not None:
                 state["watched"].add(t)
@@ -131,7 +138,10 @@ def scan(now: datetime, state: dict, dry: bool) -> None:
             if t not in state["prev"]:
                 state["prev"][t] = sources.prev_close_yahoo(t)
             prev = state["prev"][t]
-        for s in sig.evaluate(t, bars.get(t), prev, rules):
+        rel = sources._num((rows.get(t) or {}).get("rel_volume"))
+        for s in sig.evaluate(t, bars.get(t), prev, rules, rel_volume=rel):
+            if s.score < min_score:
+                continue
             key = (t, s.kind)
             if key in state["sent"] or now.timestamp() - state["last"].get(t, 0) < 600:
                 continue  # one alert per setup per day, max one per ticker per 10 min

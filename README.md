@@ -9,18 +9,24 @@ Rule-based bot. Every 60 s from 08:00 to 11:00 New York time it:
 
 No AI and no paid APIs: it costs $0 to run.
 
-| Alert | When | Rule |
+**Strong-momentum mode (default): entry alerts only.** An alert fires only when ALL gates pass:
+
+| Gate | Threshold | Env var |
 |---|---|---|
-| 👀 Watch | 08:00–09:29 | Ticker enters the screen (once a day), with headline |
-| 🚀 Pre-market high breakout | from 09:30 | 1-min close crosses the pre-market high, volume ≥2× normal, above VWAP |
-| 🚀 5-min opening range breakout | from 09:35 | Close crosses the first 5-min high, volume ≥2×, above VWAP |
-| 🚀 VWAP reclaim | from 09:40 | Dipped under VWAP in the last 10 bars, closes back above, volume ≥1.5× |
+| Up on the day | ≥ 10% vs prior close | `MIN_GAP_PCT` |
+| Day relative volume (Finviz) | ≥ 2.0 | `MIN_REL_VOLUME` |
+| Signal-bar volume | ≥ 3× median of last 20 bars | `VOL_MULT` |
+| Candle | Green, closes in top 30% of its range | – |
+| Trend | Close > EMA9 > EMA20 (1-min) and above VWAP | – |
+| Risk | Stop ≤ 8% away | `MAX_RISK_PCT` |
+| Dilution | No offering/warrant/ATM/S-1/S-3/424B/reverse-split headline | `ALLOW_DILUTION` |
 
-**Filters:** the stock must still be up ≥3% on the day. A setup is skipped if its stop is more than 8% away.
-Entries are **suppressed** when a recent headline mentions an offering, warrants, ATM program, S-1/S-3/424B or a reverse split.
-Each setup alerts at most once a day, and each ticker at most once per 10 min.
+Setups: 🚀 **pre-market high breakout** (from 09:30) and 🚀 **5-min opening range breakout** (from 09:35).
+Off by default: VWAP-reclaim pullbacks (`VWAP_RECLAIM=1`) and pre-market 👀 watch alerts (`WATCH_ALERTS=1`).
+Each alert shows a **Momentum score 0–100** (gap, volume, relative volume, candle strength); `MIN_SCORE` filters further.
+Max one alert per setup per stock per day, and per stock every 10 min.
 
-Stop = signal-bar low (breakouts) or the pullback low (VWAP reclaim). TP1 = 1.5R, TP2 = 3R.
+Stop = signal-bar low. TP1 = 1.5R, TP2 = 3R.
 
 ## Setup (about 10 minutes)
 
