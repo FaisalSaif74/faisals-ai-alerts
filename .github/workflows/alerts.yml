@@ -4,26 +4,36 @@ on:
   schedule:
     # Cron is UTC. Each phase has a summer (EDT) and winter (EST) slot; the bot runs the
     # one matching today's New York clock and the other exits in seconds.
+    # The pre-market job also launches the regular-session job itself at 09:26 ET;
+    # the regular-session crons below are only a backup.
     - cron: "50 7 * * 1-5"    # pre-market phase 04:00-09:30 ET (summer)
     - cron: "50 8 * * 1-5"    # pre-market phase 04:00-09:30 ET (winter)
-    - cron: "20 13 * * 1-5"   # regular-session phase 09:30-11:00 ET (summer)
-    - cron: "20 14 * * 1-5"   # regular-session phase 09:30-11:00 ET (winter)
+    - cron: "20 13 * * 1-5"   # regular-session backup (summer)
+    - cron: "20 14 * * 1-5"   # regular-session backup (winter)
   workflow_dispatch:
     inputs:
       mode:
-        description: "test = quick check now; session = run the current phase (pre-market or regular)"
+        description: "test = quick check now; session = run alerts"
         type: choice
         options: [test, session]
         default: test
+      phase:
+        description: "auto = by current time; pre = 04:00-09:30 ET; rth = 09:30-11:00 ET"
+        type: choice
+        options: [auto, pre, rth]
+        default: auto
 
 jobs:
   alerts:
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: write   # lets the pre-market job start the regular-session job
     env:
-      PHASE: ${{ (github.event.schedule == '50 7 * * 1-5' || github.event.schedule == '50 8 * * 1-5') && 'pre' || (github.event.schedule && 'rth' || 'auto') }}
+      PHASE: ${{ inputs.phase || ((github.event.schedule == '50 7 * * 1-5' || github.event.schedule == '50 8 * * 1-5') && 'pre' || 'rth') }}
     concurrency:
-      group: alerts-${{ (github.event.schedule == '50 7 * * 1-5' || github.event.schedule == '50 8 * * 1-5') && 'pre' || (github.event.schedule && 'rth' || 'manual') }}
+      group: alerts-${{ inputs.mode == 'test' && 'test' || inputs.phase || ((github.event.schedule == '50 7 * * 1-5' || github.event.schedule == '50 8 * * 1-5') && 'pre' || 'rth') }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +45,7 @@ jobs:
       - run: python bot.py ${{ inputs.mode == 'test' && '--test' || '' }}
         env:
           TRIGGER: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
           FINVIZ_TOKEN: ${{ secrets.FINVIZ_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
