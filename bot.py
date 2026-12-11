@@ -134,15 +134,42 @@ def scan(now: datetime, state: dict, dry: bool) -> None:
                 state["watched"].add(t)
                 send(format_watch(t, row, *news_for(t)), dry)
 
+    # Real pre-market volume: Finviz's cumulative volume, sampled every scan.
+    # (Yahoo's pre-market candles have volume 0.)
+    for t, row in rows.items():
+        v = sources._num(row.get("volume"))
+        if v is not None:
+            hist = state["cum"].setdefault(t, [])
+            hist.append(v)
+            del hist[:-25]
+
+    def pm_volume(t):
+        hist = state["cum"].get(t, [])
+        deltas = [max(b - a, 0) for a, b in zip(hist, hist[1:])]
+        if len(deltas) < 4:
+            return None
+        base = sorted(deltas[-21:-1])
+        nz = [d for d in base if d > 0]
+        med = nz[len(nz) // 2] if nz else 0
+        return {"bar": deltas[-1], "median": med, "cum": hist[-1], "n": len(deltas)}
+
     bars = sources.minute_bars(tickers, now)
+    misses: dict[str, int] = {}
+    n_sig = 0
     for t in tickers:
         prev = (rows.get(t) or {}).get("prev_close")
         if not prev:
             if t not in state["prev"]:
                 state["prev"][t] = sources.prev_close_yahoo(t)
             prev = state["prev"][t]
-        rel = sources._num((rows.get(t) or {}).get("rel_volume"))
-        for s in sig.evaluate(t, bars.get(t), prev, rules, rel_volume=rel):
+        row = rows.get(t) or {}
+        why: list[str] = []
+        found = sig.evaluate(t, bars.get(t), prev, rules, rel_volume=sources._num(row.get("rel_volume")),
+                             avg_volume=sources._num(row.get("avg_volume")), pm_volume=pm_volume(t), why_not=why)
+        if why:
+            misses[why[0].split()[0]] = misses.get(why[0].split()[0], 0) + 1
+        for s in found:
+            n_sig += 1
             if s.score < min_score:
                 continue
             key = (t, s.kind)
@@ -156,6 +183,9 @@ def scan(now: datetime, state: dict, dry: bool) -> None:
             send(format_signal(s, rows.get(t), news, risky), dry)
             state["sent"].add(key)
             state["last"][t] = now.timestamp()
+    log.info("scan %s ET: %d candidates, %d with bars, %d signals | blocked by: %s",
+             now.strftime("%H:%M"), len(tickers), len(bars), n_sig,
+             ", ".join(f"{k}={v}" for k, v in sorted(misses.items(), key=lambda kv: -kv[1])) or "-")
 
 
 def session_window(now: datetime, phase: str):
@@ -200,7 +230,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     dry = a.dry_run or not env("TELEGRAM_BOT_TOKEN")
-    state = {"sent": set(), "watched": set(), "news": {}, "prev": {}, "last": {}}
+    state = {"sent": set(), "watched": set(), "news": {}, "prev": {}, "last": {}, "cum": {}}
     poll = int(env("POLL_SEC", "60"))
     now = datetime.now(NY)
 
@@ -228,13 +258,32 @@ def main() -> int:
         clock.sleep((start - now).total_seconds())
     label = "pre-market" if phase == "pre" else "regular session"
     send(f"✅ Faisal's AI alerts running ({label}) until {end.strftime('%H:%M')} ET", dry)
+    handed_off = False
     while (now := datetime.now(NY)) < end:
+        # GitHub's cron can start late or skip a run, so the pre-market job launches the
+        # regular-session job itself a few minutes before the open.
+        if phase == "pre" and not handed_off and now >= end - timedelta(minutes=4):
+            handed_off = start_next_phase()
         try:
             scan(now, state, dry)
         except Exception as e:  # noqa: BLE001 - keep the loop alive
             log.exception("scan failed: %s", e)
         clock.sleep(max(5, poll - (datetime.now(NY) - now).total_seconds()))
+    if phase == "pre" and not handed_off:
+        start_next_phase()
     return 0
+
+
+def start_next_phase() -> bool:
+    """Dispatch this workflow again for the regular session (GitHub Actions only)."""
+    repo, token = env("GITHUB_REPOSITORY"), env("GH_TOKEN")
+    if not repo or not token:
+        return True
+    r = requests.post(f"https://api.github.com/repos/{repo}/actions/workflows/alerts.yml/dispatches",
+                      headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+                      json={"ref": "main", "inputs": {"mode": "session", "phase": "rth"}}, timeout=15)
+    log.info("regular-session job dispatch: HTTP %s", r.status_code)
+    return r.status_code == 204
 
 
 if __name__ == "__main__":

@@ -19,8 +19,10 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (faisals-ai-alerts)"}
 def _num(v: str | None) -> float | None:
     if v in (None, "", "-"):
         return None
+    s = str(v).replace("%", "").replace(",", "").strip()
+    mult = {"K": 1e3, "M": 1e6, "B": 1e9}.get(s[-1:].upper(), 1)
     try:
-        return float(str(v).replace("%", "").replace(",", ""))
+        return float(s[:-1] if mult != 1 else s) * mult
     except ValueError:
         return None
 
@@ -45,7 +47,8 @@ def finviz_screener(token: str, screen: str) -> dict[str, dict]:
             "float": row.get("Float", ""),
             "short_float": row.get("Short Float", ""),
             "rel_volume": row.get("Relative Volume", ""),
-            "volume": row.get("Volume", ""),
+            "volume": row.get("Volume", ""),            # pre-market volume before the open
+            "avg_volume": row.get("Average Volume", ""),
         }
     return rows
 

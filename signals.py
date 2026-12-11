@@ -54,10 +54,24 @@ class Signal:
 
 
 def vwap(bars: pd.DataFrame) -> pd.Series:
-    """VWAP over all of today's bars (pre-market included)."""
+    """VWAP over today's bars. Yahoo reports 0 volume for pre-market candles, so until
+    real volume exists this falls back to the running average price (TWAP)."""
     typical = (bars["High"] + bars["Low"] + bars["Close"]) / 3
     cum_vol = bars["Volume"].cumsum()
-    return (typical * bars["Volume"]).cumsum() / cum_vol.where(cum_vol > 0)
+    vw = (typical * bars["Volume"]).cumsum() / cum_vol.where(cum_vol > 0)
+    return vw.fillna(typical.expanding().mean())
+
+
+def volume_baseline(bars: pd.DataFrame, is_pm: bool, avg_volume: float | None) -> float:
+    """'Normal' 1-min volume: median of the last 20 candles that actually have volume.
+    Right after the open there are none yet, so use 3x the average minute of the day."""
+    recent = bars["Volume"].iloc[-21:-1]
+    nonzero = recent[recent > 0]
+    if len(nonzero) >= 5:
+        return float(nonzero.median())
+    if not is_pm and avg_volume:
+        return avg_volume / 390 * 3
+    return 0.0
 
 
 def dilution_flags(headlines: list[str]) -> list[str]:
@@ -82,8 +96,18 @@ def momentum_score(gap: float, vol_x: float, rel_vol: float | None, close_pos: f
 
 
 def evaluate(ticker: str, bars: pd.DataFrame, prev_close: float, rules: Rules = Rules(),
-             rel_volume: float | None = None) -> list[Signal]:
-    """Check today's 1-minute bars (America/New_York index, last row = last CLOSED bar)."""
+             rel_volume: float | None = None, avg_volume: float | None = None,
+             pm_volume: dict | None = None, why_not: list | None = None) -> list[Signal]:
+    """Check today's 1-minute bars (America/New_York index, last row = last CLOSED bar).
+
+    pm_volume: real pre-market volume measured from Finviz between scans
+    ({"bar": last-minute shares, "median": typical minute, "cum": total, "n": samples}),
+    because Yahoo's pre-market candles carry no volume.
+    why_not: optional list that receives the first gate that failed (for logs)."""
+    def fail(reason):
+        if why_not is not None:
+            why_not.append(reason)
+        return []
     if bars is None or len(bars) < 3 or not prev_close:
         return []
     bars = bars.copy()
@@ -96,23 +120,26 @@ def evaluate(ticker: str, bars: pd.DataFrame, prev_close: float, rules: Rules = 
     # ---- momentum gates (all must pass) ----
     gap = (last["Close"] / prev_close - 1) * 100
     if gap < rules.min_gap_pct:
-        return []
+        return fail(f"gap {gap:.1f}% < {rules.min_gap_pct}%")
     is_pm = now < time(9, 30)
     # Day relative volume is meaningless before the open (partial volume); pre-market uses
     # absolute pre-market volume gates instead.
     if not is_pm and rel_volume is not None and rel_volume < rules.min_rel_volume:
-        return []
+        return fail(f"relvol {rel_volume} < {rules.min_rel_volume}")
     rng = last["High"] - last["Low"]
     close_pos = (last["Close"] - last["Low"]) / rng if rng > 0 else 1.0
     if close_pos < rules.min_close_pos or last["Close"] <= last["Open"]:
-        return []  # weak candle: green and closing near its high only
+        return fail("weak candle")  # green and closing near its high only
     if rules.require_ema_trend and not (last["Close"] > last["ema9"] > last["ema20"]):
-        return []
+        return fail("EMA trend")
     if last["Close"] <= last["vwap"]:
-        return []
+        return fail("below VWAP")
 
-    med = bars["Volume"].iloc[-21:-1].median()
-    vol_x = last["Volume"] / med if med and med > 0 else 0.0
+    if is_pm and pm_volume:
+        bar_vol, med = pm_volume["bar"], pm_volume["median"]
+    else:
+        bar_vol, med = last["Volume"], volume_baseline(bars, is_pm, avg_volume)
+    vol_x = bar_vol / med if med and med > 0 else 0.0
     score = momentum_score(gap, vol_x, rel_volume, close_pos)
     common = [f"Volume {vol_x:.1f}x normal",
               f"RelVol {rel_volume:.1f}" if rel_volume is not None else "",
@@ -126,9 +153,10 @@ def evaluate(ticker: str, bars: pd.DataFrame, prev_close: float, rules: Rules = 
     # 0) PRE-MARKET entry: close breaks to a new pre-market high (04:00-09:29 ET)
     if is_pm and rules.enable_premarket and vol_x >= rules.vol_mult:
         earlier = pre.iloc[:-1]
-        pm_vol = pre["Volume"].sum()
-        if (len(earlier) >= rules.pm_min_bars and last["Volume"] >= rules.pm_min_bar_volume
-                and pm_vol >= rules.pm_min_volume):
+        pm_vol = pm_volume["cum"] if pm_volume else pre["Volume"].sum()
+        enough = (pm_volume or {}).get("n", 99) >= 4
+        if (len(earlier) >= rules.pm_min_bars and bar_vol >= rules.pm_min_bar_volume
+                and pm_vol >= rules.pm_min_volume and enough):
             hod = earlier["High"].max()
             if prev["Close"] <= hod < last["Close"]:
                 s = _plan(ticker, "BREAKOUT TO NEW PRE-MARKET HIGH", last["Close"], last["Low"] - 0.01, rules,
@@ -159,4 +187,7 @@ def evaluate(ticker: str, bars: pd.DataFrame, prev_close: float, rules: Rules = 
             out.append(_plan(ticker, "VWAP RECLAIM (pullback entry)", last["Close"], win["Low"].min() - 0.01,
                              rules, ["Pulled back under VWAP and reclaimed it", *common], score))
 
-    return [s for s in out if s]
+    res = [s for s in out if s]
+    if not res:
+        fail(f"no-trigger (vol {vol_x:.1f}x)")
+    return res
